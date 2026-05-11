@@ -3,16 +3,16 @@
 Meta Ads Library Scraper — CLI
 
 Usage examples:
-  python main.py --keyword "running shoes" --limit 100 --format csv
+  python main.py --keyword "running shoes" --limit 20 --format csv
   python main.py --page-url "https://www.facebook.com/nike" --limit 50 --format json
   python main.py --page-slug cocacola --active-only --format both
-  python main.py --keyword "nike" --mock --format both   # demo mode, no token needed
+  python main.py --keyword "nike" --api --access-token YOUR_TOKEN   # API mode (token required)
 
-Access token (required for live scraping — free, takes 2 minutes):
-  1. Go to https://developers.facebook.com/tools/explorer/
-  2. Add permission: ads_read
-  3. Confirm your Facebook identity at facebook.com/id
-  4. Pass via --access-token OR set META_ACCESS_TOKEN environment variable
+Scraping modes:
+  • Browser mode (default) — scrapes the public Ad Library website via Playwright.
+    No token, no developer account, no verification needed.
+  • API mode (--api) — uses the official Graph API with an access token.
+    Requires a free token from https://developers.facebook.com/tools/explorer/
 """
 
 import argparse
@@ -21,8 +21,7 @@ import os
 import sys
 from pathlib import Path
 
-from scraper import MetaAdsScraper, export_csv, export_json
-from scraper.mock_data import get_mock_ads
+from scraper import MetaAdsScraper, BrowserAdsScraper, export_csv, export_json
 
 
 def configure_logging(verbose: bool) -> None:
@@ -38,7 +37,7 @@ def configure_logging(verbose: bool) -> None:
 def build_parser() -> argparse.ArgumentParser:
     """Build and return the CLI argument parser."""
     p = argparse.ArgumentParser(
-        description="Scrape the Meta Ads Library via the official Graph API",
+        description="Scrape the Meta Ads Library (browser mode by default — no token needed)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
@@ -60,8 +59,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     # ── Filters ─────────────────────────────────────────────────────────
     p.add_argument(
-        "--limit", "-n", type=int, default=100,
-        help="Maximum ads to collect  (default: 100)",
+        "--limit", "-n", type=int, default=20,
+        help="Maximum ads to collect  (default: 20)",
     )
     p.add_argument(
         "--active-only", action="store_true",
@@ -72,9 +71,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="ISO-3166 2-letter country code  (default: US)",
     )
     p.add_argument(
-        "--ad-type", default="ALL",
-        choices=["ALL", "POLITICAL_AND_ISSUE_ADS"],
-        help="Ad category filter  (default: ALL)",
+        "--ad-type", default="all",
+        choices=["all", "political_and_issue_ads"],
+        help="Ad category filter  (default: all)",
     )
 
     # ── Output ───────────────────────────────────────────────────────────
@@ -92,15 +91,25 @@ def build_parser() -> argparse.ArgumentParser:
         help="Export format  (default: json)",
     )
 
-    # ── Auth ─────────────────────────────────────────────────────────────
+    # ── Scraping mode ────────────────────────────────────────────────────
+    p.add_argument(
+        "--api", action="store_true",
+        help="Use the Graph API instead of browser scraping (requires --access-token)",
+    )
     p.add_argument(
         "--access-token", "-t", metavar="TOKEN",
         default=os.environ.get("META_ACCESS_TOKEN"),
         help=(
-            "Meta Graph API access token. "
+            "Meta Graph API access token (only needed with --api). "
             "Get one free at https://developers.facebook.com/tools/explorer/ "
             "(or set META_ACCESS_TOKEN env var)"
         ),
+    )
+
+    # ── Browser options ──────────────────────────────────────────────────
+    p.add_argument(
+        "--headed", action="store_true",
+        help="Run browser in headed mode (visible window) — useful for debugging",
     )
 
     # ── Misc ─────────────────────────────────────────────────────────────
@@ -110,15 +119,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--rate-delay", type=float, default=2.5,
-        help="Seconds between requests  (default: 2.5)",
+        help="Seconds between API requests  (default: 2.5, API mode only)",
     )
     p.add_argument(
         "--retries", type=int, default=3,
-        help="Max retries on failure  (default: 3)",
-    )
-    p.add_argument(
-        "--mock", action="store_true",
-        help="Run with realistic sample data (no token required — for demos and testing)",
+        help="Max retries on failure  (default: 3, API mode only)",
     )
 
     return p
@@ -132,33 +137,39 @@ def main() -> None:
 
     logger = logging.getLogger("main")
 
-    if args.mock:
-        logger.info(
-            "[MOCK MODE] Using sample data — no API token required.\n"
-            "            Remove --mock to scrape live data."
-        )
-        ads = get_mock_ads(
-            keyword=args.keyword,
-            page_url=args.page_url,
-            page_slug=args.page_slug,
-            limit=args.limit,
-        )
-    else:
+    if args.api:
+        # ── Graph API mode ──────────────────────────────────────────
         if not args.access_token:
             parser.error(
-                "Access token required.\n"
+                "Access token required for API mode.\n"
                 "  Option 1: --access-token YOUR_TOKEN\n"
                 "  Option 2: set META_ACCESS_TOKEN=YOUR_TOKEN in your environment\n"
-                "  Option 3: use --mock for a demo run without a token\n"
+                "  Option 3: drop --api to use browser scraping (no token needed)\n"
                 "  Get a token at: https://developers.facebook.com/tools/explorer/"
             )
 
+        logger.info("Using Graph API mode (access token provided).")
         with MetaAdsScraper(
             access_token=args.access_token,
             rate_limit_delay=args.rate_delay,
             max_retries=args.retries,
         ) as scraper:
-            logger.info("Starting live scrape…")
+            ads = scraper.search(
+                keyword=args.keyword,
+                page_url=args.page_url,
+                page_slug=args.page_slug,
+                limit=args.limit,
+                active_only=args.active_only,
+                country=args.country,
+                ad_type=args.ad_type.upper(),
+            )
+    else:
+        # ── Browser scraping mode (default) ─────────────────────────
+        logger.info(
+            "Using browser scraping mode — no API token required.\n"
+            "            (Add --api --access-token TOKEN to use the Graph API instead)"
+        )
+        with BrowserAdsScraper(headless=not args.headed) as scraper:
             ads = scraper.search(
                 keyword=args.keyword,
                 page_url=args.page_url,
@@ -170,7 +181,7 @@ def main() -> None:
             )
 
     if not ads:
-        logger.warning("No ads found. Check your search parameters or access token.")
+        logger.warning("No ads found. Try a different search term or check your connection.")
         sys.exit(0)
 
     logger.info("Collected %d ads.", len(ads))

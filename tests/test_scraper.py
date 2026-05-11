@@ -10,10 +10,11 @@ import pytest
 
 from scraper.models import Ad, AdCreative, AdTargeting
 from scraper.parser import parse_ad, parse_ads_response, _parse_spend_range
+from scraper.browser_scraper import BrowserAdsScraper
 
 
 # ---------------------------------------------------------------------------
-# Shared fixture
+# Shared fixture — mirrors the real Meta Graph API response shape
 # ---------------------------------------------------------------------------
 
 SAMPLE_RAW_AD: dict = {
@@ -169,3 +170,61 @@ class TestParseSpendRange:
 
     def test_missing_spend(self):
         assert _parse_spend_range({}) is None
+
+
+# ---------------------------------------------------------------------------
+# TestBrowserAdsScraper
+# ---------------------------------------------------------------------------
+
+class TestBrowserAdsScraper:
+    def test_build_url_keyword(self):
+        scraper = BrowserAdsScraper()
+        url = scraper._build_url(keyword="nike shoes")
+        assert "q=nike+shoes" in url or "q=nike%20shoes" in url
+        assert "country=US" in url
+
+    def test_build_url_page_slug(self):
+        scraper = BrowserAdsScraper()
+        url = scraper._build_url(page_slug="cocacola")
+        assert "q=cocacola" in url
+
+    def test_build_url_page_url(self):
+        scraper = BrowserAdsScraper()
+        url = scraper._build_url(page_url="https://www.facebook.com/nike")
+        assert "q=nike" in url
+
+    def test_build_url_active_only(self):
+        scraper = BrowserAdsScraper()
+        url = scraper._build_url(keyword="test", active_only=True)
+        assert "active_status=active" in url
+
+    def test_build_url_country(self):
+        scraper = BrowserAdsScraper()
+        url = scraper._build_url(keyword="test", country="GB")
+        assert "country=GB" in url
+
+    def test_search_validates_input(self):
+        scraper = BrowserAdsScraper()
+        with pytest.raises(ValueError, match="exactly one"):
+            scraper.search(keyword="a", page_slug="b")
+
+    def test_search_requires_input(self):
+        scraper = BrowserAdsScraper()
+        with pytest.raises(ValueError, match="exactly one"):
+            scraper.search()
+
+    @pytest.mark.slow
+    def test_live_browser_scrape(self):
+        """
+        Integration test: actually scrape the Meta Ad Library.
+
+        Marked as 'slow' — run with:  pytest -m slow
+        """
+        with BrowserAdsScraper(headless=True) as scraper:
+            ads = scraper.search(keyword="nike", limit=5)
+            assert len(ads) > 0
+            # Verify real data structure
+            for ad in ads:
+                assert ad.ad_archive_id is not None
+                assert len(ad.ad_archive_id) > 5
+                assert ad.library_url.startswith("https://www.facebook.com/ads/library/")
